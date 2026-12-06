@@ -51,11 +51,11 @@ RUReader -i run1.caendat -o run1.root -d DT5725 0 -d V1730 1
 
 | Option | Meaning |
 | --- | --- |
-| `-i, --in <path>` | Input `.caendat` file, or a directory containing them. |
+| `-i, --in <path>` | Input `.caendat` file, or a directory containing them, or a WebDAQ coincidence file `.wdqc` (see below). |
 | `-o, --out <path>` | Output ROOT file. |
 | `-d, --dgtz <name> <id>` | Override the board type read from the header. Repeatable. |
 | `-w, --waves <1 or 2> <id>` | When two waves are available for that board, select which to store. Repeatable. |  
-| `-t, --ts-unit <unit>` | Unit of the `Timestamp` branch: `ps` (default), `ns`, `us`, `ms`, `s` or `raw`. |
+| `-t, --ts-unit <unit>` | Unit of the `Timestamp` branch: `ps` (default), `ns`, `us`, `ms`, `s` or `raw` (`ps` for a `.wdqc`). |
 | `-a, --algo <name>` | ROOT compression algorithm: zlib(default), lzma, lz4, zstd. |
 | `-c, --compression <0-9>` | ROOT compression level. Lower is faster and bigger. |
 | `-b, --buffer <MB>` | Read buffer size, 64 MB by default. |
@@ -64,6 +64,33 @@ RUReader -i run1.caendat -o run1.root -d DT5725 0 -d V1730 1
 | `--force-dual-trace` | Always create two trace branches. |
 | `--ignore-psd-boards` | Do not write the events of PSD firmware boards. |
 | `--no-run-context` | Do not store `current.txt`, `stats.csv` and `metadata.json` of the run directory (see below). |
+
+## Coincidence files (.wdqc)
+
+WebDAQ's Coincidences page writes the hits of the accepted coincidences to
+`run_<N>_coinc.wdqc` (`_0001`, `_0002`... for later parts): a `WDQC1` line, a
+line of JSON (boards, gates, time offsets, calibrations), then 32-byte records.
+RUReader converts them when `-i` is such a file (recognised by its `WDQC1`
+line, whatever its name), or a directory that holds `.wdqc` parts and no
+`.caendat` file; the parts are converted in part order into one file. A
+directory with `.caendat` files is converted from those, as before.
+
+The `Data` tree has the branches a `.caendat` with the same boards would give:
+`Board` is the board's WebDAQ id, `Timestamp` the time as recorded (the
+`offsets_ns` are not applied) in the `-t` unit (`raw` gives ps, there is no
+board counter), `PU`/`SATU`/`LOST` come from the record flags, `Flags` holds the
+flag byte, `Energy` is filled for PHA boards and `EnergyShort`/`EnergyLong` for
+PSD boards (firmware name ending in PSD); `Extras2` and `TRIG_LOST` are 0. Added:
+`Event` (`ULong64_t`), `EnergyKeV` (`Float_t`, NaN without calibration) and
+`Gates` (`UShort_t`, bit i = gate i of the header). The header line of each
+part is stored verbatim as `CoincidenceHeader` (`CoincidenceHeader_0001`...),
+its time offsets as `CoincidenceOffsets[_0001]`. `Boards` reads
+`<id>:<name>:<PHA|PSD>:<channels seen>:1ps;`, `StartEpoch` is the creation time
+of the first part. A file cut inside a record loses that record and its last
+event, as WebDAQ's reader does.
+
+`tests/check_wdqc.py` writes coincidence runs with WebDAQ's writer, converts
+them and compares every branch with WebDAQ's reader.
 
 ## Output file
 

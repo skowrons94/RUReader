@@ -16,7 +16,10 @@ static void ShowUsage( const std::string& name )
 {
   std::cerr
     << "Usage: " << name << " -i <input> -o <output.root> [options]\n\n"
-    << "  -i, --in <path>          Input .caendat file or a directory containing them.\n"
+    << "  -i, --in <path>          Input .caendat file or a directory containing them,\n"
+    << "                           or a WebDAQ coincidence file (.wdqc, recognised by\n"
+    << "                           its WDQC1 line). A directory without .caendat files\n"
+    << "                           converts its .wdqc parts, in part order.\n"
     << "  -o, --out <path>         Output ROOT file.\n"
     << "  -d, --dgtz <name> <id>   Override the board type read from the file header.\n"
     << "                           May be repeated. Not required: the header already\n"
@@ -25,7 +28,8 @@ static void ShowUsage( const std::string& name )
     << "                           (i.e force-dual-trace is not given), select which physical wave (1 or 2)\n"
     << "                           to keep for board <id>. May be repeated, one board per use. Default: 1.\n"
     << "  -t, --ts-unit <unit>     Unit of the Timestamp branch: ps (default), ns, us,\n"
-    << "                           ms, s or raw (the bare counter of the board).\n"
+    << "                           ms, s or raw (the bare counter of the board; ps for\n"
+    << "                           .wdqc, which holds no counter).\n"
     << "  -a, --algo <name>        ROOT compression algorithm: zlib(default), lzma, lz4, zstd.\n"
     << "  -c, --compression <0-9>  ROOT compression level (default: the ROOT setting).\n"
     << "  -b, --buffer <MB>        Size of the read buffer, in MB (default: 64).\n"
@@ -39,17 +43,22 @@ static void ShowUsage( const std::string& name )
     << std::endl;
 }
 
-// Collects the .caendat files to convert, either the single file given by the
-// user or every file of a directory, sorted by name so that the temporal order
-// of a run split over several files is preserved.
-static std::vector<std::string> FindCaendatFiles( const std::string& path )
+// Collects the files to convert: the single file given by the user, or every
+// .caendat file of a directory, sorted by name so that the temporal order of a
+// run split over several files is preserved. A directory without any .caendat
+// file is looked through for WebDAQ coincidence files (.wdqc), which the
+// reader puts in part order; coincidence is then set.
+static std::vector<std::string> FindInputFiles( const std::string& path, bool& coincidence )
 {
   std::vector<std::string> files;
+  coincidence = false;
 
   std::error_code ec;
 
   if( fs::is_regular_file( path, ec ) ){
     files.push_back( path );
+    coincidence = RUReader::IsCoincidenceFile( path );
+    if( coincidence ) std::cout << "'" << path << "' is a WebDAQ coincidence file." << std::endl;
     return files;
   }
 
@@ -60,18 +69,27 @@ static std::vector<std::string> FindCaendatFiles( const std::string& path )
 
   std::cout << "Scanning directory for .caendat files..." << std::endl;
 
+  std::vector<std::string> others;
   for( const auto& entry : fs::directory_iterator( path, ec ) ){
     if( !entry.is_regular_file( ) ) continue;
     if( entry.path( ).extension( ) == ".caendat" ) files.push_back( entry.path( ).string( ) );
+    else others.push_back( entry.path( ).string( ) );
+  }
+
+  if( files.empty( ) ){
+    for( const std::string& other : others )
+      if( RUReader::IsCoincidenceFile( other ) ) files.push_back( other );
+    coincidence = !files.empty( );
   }
 
   std::sort( files.begin( ), files.end( ) );
 
+  const char* kind = coincidence ? "coincidence (.wdqc)" : ".caendat";
   if( files.empty( ) ){
-    std::cerr << "ERROR: No .caendat files found in directory '" << path << "'!" << std::endl;
+    std::cerr << "ERROR: No .caendat or .wdqc files found in directory '" << path << "'!" << std::endl;
   }
   else{
-    std::cout << "Found " << files.size( ) << " .caendat file(s) to process:" << std::endl;
+    std::cout << "Found " << files.size( ) << " " << kind << " file(s) to process:" << std::endl;
     for( size_t i = 0; i < files.size( ); ++i )
       std::cout << "  " << ( i + 1 ) << ". " << fs::path( files[i] ).filename( ).string( )
                 << std::endl;
@@ -241,7 +259,8 @@ int main( int argc, char* argv[] )
     return 1;
   }
 
-  const std::vector<std::string> inputFiles = FindCaendatFiles( fileIn );
+  bool coincidence = false;
+  const std::vector<std::string> inputFiles = FindInputFiles( fileIn, coincidence );
   if( inputFiles.empty( ) ){
     std::cerr << "ERROR: No input files found." << std::endl;
     return 1;
@@ -268,7 +287,9 @@ int main( int argc, char* argv[] )
     std::cout << "--no-run-context found! RUReader will not store the run context!" << std::endl;
   }
 
-  if( !reader.ReadMultiple( inputFiles, fileOut ) ){
+  const bool converted = coincidence ? reader.ReadCoincidence( inputFiles, fileOut )
+                                     : reader.ReadMultiple( inputFiles, fileOut );
+  if( !converted ){
     std::cerr << "\nConversion failed." << std::endl;
     reader.Write( );          // keep whatever could be decoded
     return 1;

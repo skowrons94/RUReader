@@ -27,6 +27,8 @@ add_executable(RUReader
   ${SRC_DIR}/DataFrameBuilderPHA.cc
   ${SRC_DIR}/DataFrameBuilderPSD.cc
   ${SRC_DIR}/RunContext.cc
+  ${SRC_DIR}/Coincidence.cc
+  ${SRC_DIR}/Json.cc
 )
 
 # std::filesystem, used to scan a run directory, requires C++17.

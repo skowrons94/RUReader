@@ -52,18 +52,6 @@ namespace {
   const int kMaxHeaderWords    = 1024;     // sanity limit for the XDAQ header
   const uint64_t kMaxBufferWords = ( 1024ull * 1024 * 1024 ) / sizeof(uint32_t);
 
-  uint64_t TimeUnitPicoseconds( TimeUnit unit )
-  {
-    switch( unit ){
-      case TimeUnit::Picosecond:  return 1ull;
-      case TimeUnit::Nanosecond:  return 1000ull;
-      case TimeUnit::Microsecond: return 1000000ull;
-      case TimeUnit::Millisecond: return 1000000000ull;
-      case TimeUnit::Second:      return 1000000000000ull;
-      default:                    return 1ull;
-    }
-  }
-
   bool FileSize( const std::string& path, uint64_t& size )
   {
     struct stat info;
@@ -72,6 +60,18 @@ namespace {
     return true;
   }
 
+}
+
+uint64_t TimeUnitPicoseconds( TimeUnit unit )
+{
+  switch( unit ){
+    case TimeUnit::Picosecond:  return 1ull;
+    case TimeUnit::Nanosecond:  return 1000ull;
+    case TimeUnit::Microsecond: return 1000000ull;
+    case TimeUnit::Millisecond: return 1000000000ull;
+    case TimeUnit::Second:      return 1000000000000ull;
+    default:                    return 1ull;
+  }
 }
 
 const char* TimeUnitName( TimeUnit unit )
@@ -178,6 +178,12 @@ bool RUReader::InitializeROOT( )
     if( fBoards[b].dppType == CAEN_DGTZ_DPPFirmware_PHA ) hasPHA = true;
     if( fBoards[b].dppType == CAEN_DGTZ_DPPFirmware_PSD ) hasPSD = true;
   }
+  // A coincidence file has no XDAQ header: its boards come from the headers
+  // of its parts, and decide the branches the same way.
+  for( const auto& b : fCoincBoards ){
+    if( b.second.psd ) hasPSD = true;
+    else               hasPHA = true;
+  }
 
   fTree = new TTree( "Data", "Unified DAQ Data" );
 
@@ -200,6 +206,14 @@ bool RUReader::InitializeROOT( )
   if( hasPSD ){
     fTree->Branch( "EnergyShort", &fQShort, "EnergyShort/s" );
     fTree->Branch( "EnergyLong" ,  &fQLong,  "EnergyLong/s" );
+  }
+
+  // What only a coincidence file has: the event a hit belongs to, the
+  // calibrated energy (NaN without calibration) and the gates it passed.
+  if( fCoincidence ){
+    fTree->Branch( "Event"    ,     &fEvent,     "Event/l" );
+    fTree->Branch( "EnergyKeV", &fEnergyKeV, "EnergyKeV/F" );
+    fTree->Branch( "Gates"    ,     &fGates,     "Gates/s" );
   }
 
   // Memory stays bounded by the baskets of one cluster: they are written out
@@ -274,6 +288,7 @@ void RUReader::WriteRunInfo( )
   TFile* file = fTree->GetCurrentFile( );
 
   WriteMetadata( file );
+  if( fCoincidence ) WriteCoincidenceHeaders( file );
   if( fUseRunContext ) fRunContext.Write( file );
 
   // The tree header goes in too, empty as it is, together with the directory
@@ -294,6 +309,15 @@ void RUReader::WriteMetadata( TDirectory* where ) const
   where->WriteTObject( &unit, nullptr, "Overwrite" );
 
   std::ostringstream boards;
+  // Coincidence files: "<id>:<name>:<PHA|PSD>:<channels seen>:1ps;", the
+  // times being in ps already.
+  for( const auto& b : fCoincBoards ){
+    int channels = 0;
+    for( const auto& h : fCoincHits )
+      if( h.first.first == b.first && h.first.second + 1 > channels ) channels = h.first.second + 1;
+    boards << b.first << ":" << b.second.name << ":" << ( b.second.psd ? "PSD" : "PHA" ) << ":"
+           << channels << ":1ps;";
+  }
   for( int b = 0; b < kMaxBoards; ++b ){
     if( !fBoards[b].present ) continue;
     boards << b << ":" << fBoards[b].name << ":"
@@ -1533,6 +1557,8 @@ void RUReader::FinishProgress( )
 
 void RUReader::PrintStatistics( ) const
 {
+  if( fCoincidence ){ PrintCoincidenceStatistics( ); return; }
+
   std::cout << "\n" << std::string( 60, '=' ) << std::endl;
   std::cout << "                   CONVERSION STATISTICS" << std::endl;
   std::cout << std::string( 60, '=' ) << std::endl;

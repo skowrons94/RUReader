@@ -24,6 +24,7 @@ enum class TimeUnit { Raw, Picosecond, Nanosecond, Microsecond, Millisecond, Sec
 
 const char* TimeUnitName( TimeUnit unit );
 bool        ParseTimeUnit( const std::string& text, TimeUnit& unit );
+uint64_t    TimeUnitPicoseconds( TimeUnit unit );   // 1 for Raw
 
 class RUReader {
 
@@ -61,6 +62,12 @@ public:
   // Returns false as soon as a file cannot be opened or its header is unusable.
   bool Read( const std::string& in, const std::string& out );
   bool ReadMultiple( const std::vector<std::string>& inputFiles, const std::string& out );
+
+  // WebDAQ coincidence files (.wdqc, see Coincidence.cc): the parts of one
+  // run, converted into the same Data tree, in part order.
+  bool ReadCoincidence( const std::vector<std::string>& inputFiles, const std::string& out );
+  // True when the file starts with the WDQC1 line, whatever its name.
+  static bool IsCoincidenceFile( const std::string& path );
 
   void Write( );
   void PrintStatistics( ) const;
@@ -142,6 +149,52 @@ private:
 
   // Name ROOT gives to the n-th file of a roll-over, n > 0: run.root -> run_n.root.
   static std::string RollOverName( const std::string& name, int number );
+
+  // ------------------------------------------------------- coincidence files
+
+  // A board of the coincidence headers, by its WebDAQ id (the Board branch).
+  struct CoincBoard {
+    std::string name;
+    std::string dpp;                 // as WebDAQ wrote it: DPP-PHA, DPP-PSD...
+    bool        psd = false;
+  };
+
+  // One .wdqc part: its header line and where its records start.
+  struct CoincPart {
+    std::string      path;
+    std::string      header;         // the JSON line, verbatim
+    std::string      offsets;        // its "offsets_ns" object, verbatim
+    long long        part    = 0;    // header "part"
+    long long        run     = -1;   // header "run"
+    std::string      created;        // header "created"
+    uint64_t         dataOffset = 0;
+    uint64_t         size    = 0;
+    std::vector<int> boardIds;       // header board index -> WebDAQ id, -1 if none
+  };
+
+  bool LoadCoincidencePart( const std::string& path, CoincPart& part );
+  bool ReadCoincidencePart( const CoincPart& part );
+  void WriteCoincidenceHeaders( TDirectory* where ) const;
+  void PrintCoincidenceStatistics( ) const;
+
+  bool fCoincidence = false;
+  std::map<int,CoincBoard> fCoincBoards;
+  std::vector<CoincPart>   fCoincParts;
+  std::map<std::pair<int,int>,uint64_t> fCoincHits;   // (board id, channel) -> hits
+
+  struct CoincStatistics {
+    uint64_t hits          = 0;
+    uint64_t events        = 0;
+    uint64_t truncatedHits = 0;      // whole records of an incomplete last event
+    uint64_t partialBytes  = 0;      // bytes of a record cut short
+    uint64_t unknownBoards = 0;      // hits whose board index is not in the header
+    uint64_t negativeTimes = 0;      // time_ps < 0, written as 0
+    uint64_t psdSkipped    = 0;      // --ignore-psd-boards
+  } fCoincStats;
+
+  uint64_t fEvent     = 0;
+  float    fEnergyKeV = 0;
+  uint16_t fGates     = 0;
 
   // ----------------------------------------------------------------- utilities
 
