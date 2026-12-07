@@ -80,6 +80,7 @@ private:
     bool                    present      = false;
     std::string             name;
     bool                    nameFromUser = false;
+    bool                    nameFromRun  = false;   // from <model>_<id>.json in the run directory
     CAEN_DGTZ_DPPFirmware_t dppType      = CAEN_DGTZ_NotDPPFirmware;
     uint32_t                channels     = 0;
     uint32_t                nsPerSample  = 0;
@@ -203,6 +204,10 @@ private:
                                      uint32_t channels, CAEN_DGTZ_DPPFirmware_t dpp );
   // Time stamp LSB of a board family, in ns. 0 when the type is not known.
   static uint32_t BoardTimeStampLsb( const std::string& name );
+  // The model WebDAQ saved for board `id` in the run directory, from the name
+  // of its configuration dump "<model>_<id>.json" (e.g. "V1725S_0.json");
+  // empty when there is none or it is ambiguous.
+  static std::string ModelFromRunDirectory( const std::string& directory, uint32_t id );
   void PrintBoardTable( ) const;
   void ReportLine( const std::string& message );   // prints above the progress bar
   void UpdateProgress( );

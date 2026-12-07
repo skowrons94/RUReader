@@ -45,7 +45,7 @@ bool DataFrame::HasConfig( const std::string& key ) const
   return fConfigs.find( key ) != fConfigs.end( );
 }
 
-uint16_t DataFrame::Config( const std::string& key ) const
+uint32_t DataFrame::Config( const std::string& key ) const
 {
   auto it = fConfigs.find( key );
   if( it == fConfigs.end( ) ) return 0;
@@ -53,9 +53,9 @@ uint16_t DataFrame::Config( const std::string& key ) const
   const uint32_t value = ExtractBits( fDataFormat, it->second );
 
   // The number of samples is stored in units of fNumSamples samples.
-  if( key == "NumSamples" ) return static_cast<uint16_t>( value * fNumSamples );
+  if( key == "NumSamples" ) return value * static_cast<uint32_t>( fNumSamples );
 
-  return static_cast<uint16_t>( value );
+  return value;
 }
 
 bool DataFrame::HasFormat( const std::string& key ) const
@@ -117,8 +117,17 @@ void DataFrame::ResolveLayout( )
 
   l.tsBits = RangeWidth( l.fmtTS );
 
+  const bool x720 = fDgtzName.find( "720" ) != std::string::npos ||
+                    fDgtzName.find( "5790" ) != std::string::npos;
+  const bool slowPha = fDgtzName.find( "724" ) != std::string::npos ||
+                       fDgtzName.find( "781" ) != std::string::npos ||
+                       fDgtzName.find( "782" ) != std::string::npos;
+  l.extendedTSWord = x720 && Enabled( "EET" );
+  l.dualSwap       = x720;
+  if( HasFormat( "Energy" ) ) l.phaFlags = slowPha ? 2 : 1;
+
   // Event size, in 32 bit words.
-  uint16_t size = 0;
+  uint32_t size = 0;
   if( l.hasEnergy         ) size += 1;
   if( l.hasCharge         ) size += 1;
   if( l.hasTS             ) size += 1;

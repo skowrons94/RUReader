@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
+#include <dirent.h>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -17,19 +19,26 @@
 
 namespace {
 
-  // Bits of the "Extras" field of the PHA energy word, as listed in UM6769
-  // rev.2 ("Channel Aggregate Data Format for 724, 781 and 782 series"). Four
-  // of these were off by one or more positions and were reading the wrong
-  // flag entirely — saturation was taken from DEAD_TIME, which the boards here
-  // never raise, so no saturated event was ever reported.
-  const uint32_t kPhaDeadTimeBit  = 0x01;  // bit[0] dead time before this event
+  // Bits of the "Extras" field of the PHA energy word. The two families
+  // number them differently:
+  //
+  //   x725/x730 (UM5678 rev5 p.110): 0 lost event (memory full), 1 roll-over,
+  //     3 fake, 4 input saturation, 5 lost trigger (every N), 6 total trigger
+  //     (every N), 7 coincidence matched, 8 not matched, 9 pile-up,
+  //     10 trapezoid saturation.
+  //   x724/x781/x782 (UM6769 rev4 p.111): 0 dead time, 1 roll-over, 2 time
+  //     tag reset, 3 fake, 4 input saturation, 5 lost trigger (every N),
+  //     6 total trigger (every N), 10 pile-up, 11 saturation protection time.
+  const uint32_t kPhaDeadTimeBit  = 0x01;  // bit[0] dead time / lost event before this one
   const uint32_t kPhaRollOverBit  = 0x02;  // bit[1] a roll-over happened before this event
-  const uint32_t kPhaTTResetBit   = 0x04;  // bit[2] time stamp reset forced from S-IN
+  const uint32_t kPhaTTResetBit   = 0x04;  // bit[2] time stamp reset forced from S-IN (x724)
   const uint32_t kPhaFakeBit      = 0x08;  // bit[3] fake event marking a roll-over/reset
   const uint32_t kPhaSatuBit      = 0x10;  // bit[4] input saturation
   const uint32_t kPhaLostBit      = 0x20;  // bit[5] lost-trigger tag
   const uint32_t kPhaTotTrgBit    = 0x40;  // bit[6] total-trigger tag
-  const uint32_t kPhaDoubleSatBit = 0x80;  // bit[7] input stage AND trapezoid saturated
+  const uint32_t kPha725PileUpBit  = 0x200; // bit[9]  pile-up (x725/x730)
+  const uint32_t kPha725TrapSatBit = 0x400; // bit[10] trapezoid saturation (x725/x730)
+  const uint32_t kPha724PileUpBit  = 0x400; // bit[10] pile-up (x724/x781/x782)
 
   // The board announces every roll-over with a fake event carrying BOTH
   // FAKE_EVENT and ROLL_OVER (0x1n80[26] enables it; Time Stamp = 0, Energy = 0,
@@ -43,10 +52,11 @@ namespace {
   // set bits is therefore a count of N-trigger groups, not of lost events, and
   // has to be scaled by N before it means anything.
 
-  // Bits of the PSD extra word when it carries the flags (extras mode 1).
-  const uint32_t kPsdLostBit = 0x00001000; // bit 12, N lost trigger counted
-  const uint32_t kPsdOverBit = 0x00004000; // bit 14, saturated event
-  const uint32_t kPsdTrigLostBit = 0x00008000; // bit 15, Trigger Lost
+  // Bits of the PSD extra word when it carries the flags (extras modes 1 and 2,
+  // UM4380 rev7 p.30).
+  const uint32_t kPsdLostBit = 0x00001000; // bit 12, every N lost triggers (scaler)
+  const uint32_t kPsdOverBit = 0x00004000; // bit 14, over-range: clipped in the gate
+  const uint32_t kPsdTrigLostBit = 0x00008000; // bit 15, Trigger Lost before this event
 
   const int kMaxWrapMessages   = 20;
   const int kMaxHeaderWords    = 1024;     // sanity limit for the XDAQ header
@@ -400,6 +410,31 @@ uint32_t RUReader::BoardTimeStampLsb( const std::string& name )
   return 0;
 }
 
+std::string RUReader::ModelFromRunDirectory( const std::string& directory, uint32_t id )
+{
+  DIR* dir = opendir( directory.c_str( ) );
+  if( !dir ) return "";
+  const std::string suffix = "_" + std::to_string( id ) + ".json";
+  std::string found;
+  int matches = 0;
+  for( dirent* entry = readdir( dir ); entry; entry = readdir( dir ) ){
+    const std::string name = entry->d_name;
+    if( name.size( ) <= suffix.size( ) ||
+        name.compare( name.size( ) - suffix.size( ), suffix.size( ), suffix ) != 0 ) continue;
+    const std::string model = name.substr( 0, name.size( ) - suffix.size( ) );
+    // A CAEN model: letters then four digits (V1725S, DT5730SB, VX1724, N6725).
+    bool digits = false;
+    for( size_t i = 0; i + 4 <= model.size( ); ++i )
+      if( std::isdigit( (unsigned char)model[i] ) && std::isdigit( (unsigned char)model[i+1] ) &&
+          std::isdigit( (unsigned char)model[i+2] ) && std::isdigit( (unsigned char)model[i+3] ) ) digits = true;
+    if( !digits ) continue;
+    found = model;
+    ++matches;
+  }
+  closedir( dir );
+  return matches == 1 ? found : "";
+}
+
 bool RUReader::DecodeBoardInfo( uint32_t boardInfo, int index )
 {
   const uint32_t nsPerSample  =   boardInfo         & 0x3F;
@@ -450,7 +485,12 @@ bool RUReader::DecodeBoardInfo( uint32_t boardInfo, int index )
     info.nameFromUser = true;
   }
   else{
-    info.name = GuessBoardName( nsPerSample, nsPerTimetag, channels, info.dppType );
+    // The header cannot tell an x720 from an 8-channel x725 (both 4 ns):
+    // the model WebDAQ saved with the run decides when it is there.
+    if( fUseRunContext ) info.name = ModelFromRunDirectory( fRunContextDir, boardRegId );
+    info.nameFromRun = !info.name.empty( );
+    if( info.name.empty( ) )
+      info.name = GuessBoardName( nsPerSample, nsPerTimetag, channels, info.dppType );
     if( info.name.empty( ) ){
       std::cerr << "ERROR: cannot identify board " << boardRegId << " from the header "
                 << "(sampling period " << nsPerSample << " ns, " << channels
@@ -507,7 +547,7 @@ void RUReader::PrintBoardTable( ) const
     if( !info.present ) continue;
 
     std::cout << "Board " << b << ": " << info.name
-              << ( info.nameFromUser ? " (from -d)" : " (from header)" )
+              << ( info.nameFromUser ? " (from -d)" : info.nameFromRun ? " (from the run directory)" : " (from header)" )
               << " with " << info.channels << " channels, firmware "
               << ( info.dppType == CAEN_DGTZ_DPPFirmware_PHA ? "PHA" : "PSD" ) << std::endl;
     std::cout << "  - ns per sample:  " << info.nsPerSample << std::endl;
@@ -891,12 +931,22 @@ void RUReader::UnpackPHA( const uint32_t* buffer, uint32_t board, std::bitset<8>
 
       if( channel >= kMaxChannels ){ ++fStats.droppedEvents; continue; }
 
-      const bool pileUp = ( energyWord >> 15 ) & 0x1;
+      const bool pu     = ( energyWord >> 15 ) & 0x1;
       const bool lost   = ( extras & kPhaLostBit ) != 0;
-      // Saturation covers both the input stage alone and the case where the
-      // trapezoid saturates with it — either way the energy is unusable.
-      const bool satu   = ( extras & ( kPhaSatuBit | kPhaDoubleSatBit ) ) != 0;
       const bool dead   = ( extras & kPhaDeadTimeBit ) != 0;
+      bool satu, pileUp;
+      if( layout.phaFlags == 2 ){
+        // x724: PU is set for pile-up AND saturation; the legacy firmware marks
+        // saturation with PU and a full-scale energy only.
+        satu   = ( extras & kPhaSatuBit ) != 0 || ( pu && ( energyWord & 0x7FFF ) == 0x7FFF );
+        pileUp = ( extras & kPha724PileUpBit ) != 0 || ( pu && !satu );
+      }
+      else{
+        // x725/x730: the input stage or the trapezoid saturated. Bit 7 is the
+        // coincidence match, not a saturation.
+        satu   = ( extras & ( kPhaSatuBit | kPha725TrapSatBit ) ) != 0;
+        pileUp = pu || ( extras & kPha725PileUpBit ) != 0;
+      }
 
       // Only the board's own fake event marks a roll-over. ROLL_OVER on its own
       // rides along on ordinary events that merely follow one, and TT_RESET
@@ -1070,14 +1120,20 @@ void RUReader::UnpackPSD( const uint32_t* buffer, uint32_t board, std::bitset<8>
               break;
           }
         }
-        else{
-          // x720: the extra word only holds a 15 bit extended time stamp.
+        else if( layout.extendedTSWord ){
+          // x720 with EET (0x1n80 bit 7): [14:0] extended time stamp, [15]
+          // memory full (UM4855 rev1 p.95).
           extendedTS   = extras2 & 0x7FFF;
           extendedBits = 15;
         }
+        // x720 without EET: [11:0] baseline, [15] memory full. The time stamp
+        // stays 32 bits; reading the baseline as time bits made it garbage.
       }
 
-      fPu        = pileUp;
+      // PUR is pile-up, or a pulse clipped in the gate when 0x1n84[24] is set.
+      // Where the flags say it was clipped, it is not pile-up.
+      fPu        = pileUp && !( ( layout.extrasMode == 1 || layout.extrasMode == 2 ) &&
+                                layout.extrasConfig && layout.hasExtras && over );
       fSatu      = over;
       fLost      = lost;
       fTrigLost  = trigLost;
@@ -1162,14 +1218,18 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     Short_t* d21 = fDigital21->GetArray( );
     Short_t* d22 = fDigital22->GetArray( );
 
+    // x720: the low half is the baseline, the high half the input (UM4855
+    // p.95), so trace 1 (the input) is the high half there.
+    const int t1 = layout.dualSwap ? 16 : 0;
+    const int t2 = layout.dualSwap ? 0 : 16;
     for( int idx = 0; idx < nWords; ++idx ){
       const uint32_t word = buffer[pos + idx];
-      w1[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo     , sampleHi      ) );
-      w2[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo + 16, sampleHi + 16 ) );
-      d11[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo        , dp1Hi         ) );
-      d12[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + 16, dp1Hi    + 16 ) );
-      d21[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo        , dp2Hi         ) );
-      d22[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo    + 16, dp2Hi    + 16 ) );
+      w1[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo + t1, sampleHi + t1 ) );
+      w2[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo + t2, sampleHi + t2 ) );
+      d11[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + t1, dp1Hi    + t1 ) );
+      d12[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + t2, dp1Hi    + t2 ) );
+      d21[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo    + t1, dp2Hi    + t1 ) );
+      d22[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo    + t2, dp2Hi    + t2 ) );
     }
   }
   else if ( layout.dualTrace ){
@@ -1177,7 +1237,8 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     // Hardware carries two probes but only one is being kept for this board.
 
     const int wave = PreferredWave( static_cast<int>( board ) );
-    const int shift = ( wave == 2 ) ? 16 : 0;
+    // x720: trace 1 (the input) is the high half, see above.
+    const int shift = ( ( wave == 2 ) != layout.dualSwap ) ? 16 : 0;
 
     fWave1->Set( nWords );
     fDigital11->Set( nWords );
