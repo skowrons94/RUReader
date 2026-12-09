@@ -1218,14 +1218,13 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     Short_t* d21 = fDigital21->GetArray( );
     Short_t* d22 = fDigital22->GetArray( );
 
-    // x720: the low half is the baseline, the high half the input (UM4855
-    // p.95), so trace 1 (the input) is the high half there.
+    // x720 and x725/x730 DPP-PHA: trace 1 is the high half (DataLayout::dualSwap).
     const int t1 = layout.dualSwap ? 16 : 0;
     const int t2 = layout.dualSwap ? 0 : 16;
     for( int idx = 0; idx < nWords; ++idx ){
       const uint32_t word = buffer[pos + idx];
-      w1[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo + t1, sampleHi + t1 ) );
-      w2[idx]  = static_cast<Short_t>( ExtractBits( word, sampleLo + t2, sampleHi + t2 ) );
+      w1[idx]  = static_cast<Short_t>( ExtractSample( word, sampleLo + t1, sampleHi + t1, layout.signed1 ) );
+      w2[idx]  = static_cast<Short_t>( ExtractSample( word, sampleLo + t2, sampleHi + t2, layout.signed2 ) );
       d11[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + t1, dp1Hi    + t1 ) );
       d12[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + t2, dp1Hi    + t2 ) );
       d21[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo    + t1, dp2Hi    + t1 ) );
@@ -1237,8 +1236,9 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     // Hardware carries two probes but only one is being kept for this board.
 
     const int wave = PreferredWave( static_cast<int>( board ) );
-    // x720: trace 1 (the input) is the high half, see above.
+    // Trace 1 is the high half where dualSwap, see above.
     const int shift = ( ( wave == 2 ) != layout.dualSwap ) ? 16 : 0;
+    const bool isSigned = wave == 2 ? layout.signed2 : layout.signed1;
 
     fWave1->Set( nWords );
     fDigital11->Set( nWords );
@@ -1253,7 +1253,7 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
 
     for( int idx = 0; idx < nWords; ++idx){
       const uint32_t word = buffer[pos + idx];
-      w1[idx] = static_cast<Short_t>( ExtractBits( word, sampleLo + shift, sampleHi + shift) );
+      w1[idx] = static_cast<Short_t>( ExtractSample( word, sampleLo + shift, sampleHi + shift, isSigned ) );
       d1[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo + shift, dp1Hi + shift) );
       d2[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo + shift, dp2Hi + shift) );
     }
@@ -1279,8 +1279,8 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
 
     for( int idx = 0; idx < nWords; ++idx ){
       const uint32_t word = buffer[pos + idx];
-      w1[2*idx]     = static_cast<Short_t>( ExtractBits( word, sampleLo     , sampleHi      ) );
-      w1[2*idx + 1] = static_cast<Short_t>( ExtractBits( word, sampleLo + 16, sampleHi + 16 ) );
+      w1[2*idx]     = static_cast<Short_t>( ExtractSample( word, sampleLo     , sampleHi     , layout.signed1 ) );
+      w1[2*idx + 1] = static_cast<Short_t>( ExtractSample( word, sampleLo + 16, sampleHi + 16, layout.signed1 ) );
       d1[2*idx]     = static_cast<Short_t>( ExtractBits( word, dp1Lo        , dp1Hi         ) );
       d1[2*idx + 1] = static_cast<Short_t>( ExtractBits( word, dp1Lo    + 16, dp1Hi    + 16 ) );
       d2[2*idx]     = static_cast<Short_t>( ExtractBits( word, dp2Lo        , dp2Hi         ) );
