@@ -72,9 +72,10 @@ void DataFrameBuilderPHA::ProduceConfigs( )
   }
   else if( IsX724Family( fDgtzName ) ){
 
-    fConfigs["AnaProbe"]   = std::make_pair( 22, 23 );
-    fConfigs["DigProbe1"]  = std::make_pair( 20, 21 );
-    fConfigs["DigProbe2"]  = std::make_pair( 16, 19 );
+    // UM6769 rev4 p.111, UM5407 rev3 p.98: AP1, AP2 and DP as on the x725.
+    fConfigs["AnaProbe1"]  = std::make_pair( 22, 23 );
+    fConfigs["AnaProbe2"]  = std::make_pair( 20, 21 );
+    fConfigs["DigProbe"]   = std::make_pair( 16, 19 );
     fConfigs["NumSamples"] = std::make_pair(  0, 15 );
 
   }

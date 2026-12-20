@@ -1218,7 +1218,7 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     Short_t* d21 = fDigital21->GetArray( );
     Short_t* d22 = fDigital22->GetArray( );
 
-    // x720 and x725/x730 DPP-PHA: trace 1 is the high half (DataLayout::dualSwap).
+    // x720 and DPP-PHA: trace 1 is the high half (DataLayout::dualSwap).
     const int t1 = layout.dualSwap ? 16 : 0;
     const int t2 = layout.dualSwap ? 0 : 16;
     for( int idx = 0; idx < nWords; ++idx ){
@@ -1254,8 +1254,10 @@ void RUReader::UnpackWave( const uint32_t* buffer, const DataLayout& layout, uin
     for( int idx = 0; idx < nWords; ++idx){
       const uint32_t word = buffer[pos + idx];
       w1[idx] = static_cast<Short_t>( ExtractSample( word, sampleLo + shift, sampleHi + shift, isSigned ) );
-      d1[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo + shift, dp1Hi + shift) );
-      d2[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo + shift, dp2Hi + shift) );
+      // Both halves are the same time: a digital probe set in either is set
+      // (a V1724G sets them in the low half).
+      d1[idx] = static_cast<Short_t>( ExtractBits( word, dp1Lo, dp1Hi ) | ExtractBits( word, dp1Lo + 16, dp1Hi + 16 ) );
+      d2[idx] = static_cast<Short_t>( ExtractBits( word, dp2Lo, dp2Hi ) | ExtractBits( word, dp2Lo + 16, dp2Hi + 16 ) );
     }
 
   }
