@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16...4.0)
-project(RUReader VERSION 1.0 LANGUAGES CXX)
+project(RUReader VERSION 1.2 LANGUAGES CXX)
 
 set(CMAKE_INSTALL_DIR /usr/local/bin)
 

@@ -734,6 +734,45 @@ void RUReader::UnpackHeader( const uint32_t* buffer, uint32_t offset,
 // Time stamp reconstruction
 // ---------------------------------------------------------------------------
 
+// The epoch of an event on a channel whose board marks its roll-overs. Between
+// two markers there is exactly one turn of the counter, however long the channel
+// has been silent, so the position of the marker in the stream decides and not
+// the distance to the previous event. Only within about 1 ms of a wrap may an
+// event and the marker have swapped places.
+uint64_t RUReader::PlaceWithMarkers( ChannelState& state, uint64_t raw, uint64_t range, bool marker )
+{
+  const uint64_t slack = range >> 13;
+  const uint64_t start = state.epoch * range;
+  // Nothing later than the first instants of this epoch has been seen yet.
+  const bool justStarted = state.reference < start + slack;
+
+  if( marker ){
+    ++state.rollOverMarkers;
+    state.trustMarkers = true;
+    // Late: an event of the new epoch overtook this marker and opened it.
+    const bool late = state.epochInferred && justStarted;
+    state.epochInferred = false;
+    if( !late ){
+      ++state.epoch;
+      ++fStats.timeStampWraps;
+    }
+    return state.epoch;
+  }
+
+  // A straggler from just before the wrap.
+  if( state.epoch > 0 && justStarted && raw > range - slack ) return state.epoch - 1;
+
+  // Back in time by more than half a turn: the marker of this wrap was lost, or
+  // follows this event.
+  if( start + raw + range / 2 < state.reference ){
+    ++state.epoch;
+    state.epochInferred = true;
+    ++state.softwareWraps;
+    ++fStats.timeStampWraps;
+  }
+  return state.epoch;
+}
+
 uint64_t RUReader::BuildTimeStamp( uint32_t board, uint32_t channel, uint64_t rawTS,
                                    uint32_t extendedTS, int extendedBits,
                                    bool rollOverMarker, uint16_t fineTS, int fineBits )
@@ -761,38 +800,35 @@ uint64_t RUReader::BuildTimeStamp( uint32_t board, uint32_t channel, uint64_t ra
   // whole `range` to every later event of that channel for good. One straggler
   // used to turn a 95 s run into a 105 s one.
   //
-  // Two things can be known about the wrap count, in order of authority:
+  // Three things can be known about the wrap count, in order of authority:
   //
-  //   1. the board says so. DPP-PHA on 724/781/782 emits a fake event carrying
-  //      FAKE_EVENT|ROLL_OVER at every wrap (0x1n80[26]). That count is exact
-  //      and survives arbitrary gaps between events, so once such a marker has
-  //      been seen on a channel nothing else is allowed to move the epoch.
+  //   1. the extended time stamp. It holds the bits above the time tag, so it
+  //      has counted every roll-over of the time tag already. The markers below
+  //      announce those same roll-overs: counting them too would add a whole
+  //      47 bit range (6.5 days on a V1725) every 8.6 s. What is left is the
+  //      end of the 47 bit counter itself, which nobody announces.
   //
-  //   2. nobody says so. PSD firmware has no equivalent marker, and its time
-  //      tag can also be reset from S-IN, so the wrap has to be inferred. That
-  //      still has to happen — a long PSD run does run out of its extended
-  //      counter — but the inference is anchored on the running reference
-  //      below rather than on the previous event, which is what makes it
-  //      immune to the reordering.
+  //   2. the board says so. DPP-PHA emits a fake event carrying
+  //      FAKE_EVENT|ROLL_OVER at every wrap (0x1n80[26]). Without an extended
+  //      time stamp that count is exact and survives gaps between events longer
+  //      than the counter, see PlaceWithMarkers.
   //
-  // Either way the event is finally placed in whichever epoch puts it CLOSEST
-  // to where the channel already is. A straggler then lands one epoch back,
-  // exactly where it belongs, instead of dragging the channel with it.
+  //   3. nobody says so. PSD firmware has no equivalent marker, and its time
+  //      tag can also be reset from S-IN, so the wrap has to be inferred,
+  //      anchored on the running reference below rather than on the previous
+  //      event, which is what makes it immune to the reordering: the event is
+  //      placed in whichever epoch puts it CLOSEST to where the channel already
+  //      is. A straggler then lands one epoch back, exactly where it belongs,
+  //      instead of dragging the channel with it.
 
-  if( rollOverMarker ){
-    ++state.rollOverMarkers;
-    state.trustMarkers = true;
-    // Never backwards. The epoch can legitimately be ahead of the marker count
-    // already — because an earlier marker was lost and inferred, or because
-    // events of the new epoch overtook this marker in the unsorted stream — and
-    // in both cases this wrap is accounted for.
-    const bool alreadyCounted = state.epoch >= state.rollOverMarkers;
-    if( !alreadyCounted ){
-      state.epoch = state.rollOverMarkers;
-      ++fStats.timeStampWraps;
-    }
+  if( hasExtended ) rollOverMarker = false;
 
-    if( !alreadyCounted && fWrapMessages < kMaxWrapMessages ){
+  uint64_t full = raw;
+
+  if( rollOverMarker || state.trustMarkers ){
+    full = raw + PlaceWithMarkers( state, raw, range, rollOverMarker ) * range;
+
+    if( rollOverMarker && fWrapMessages < kMaxWrapMessages ){
       ++fWrapMessages;
       std::ostringstream msg;
       msg << "*** Time stamp roll-over on board " << board << " channel " << channel
@@ -803,17 +839,10 @@ uint64_t RUReader::BuildTimeStamp( uint32_t board, uint32_t channel, uint64_t ra
       ReportLine( msg.str( ) );
     }
   }
-
-  uint64_t full = raw;
-
-  if( range != 0 ){
+  else if( range != 0 ){
     // Candidate epochs: one back (a straggler from before the last wrap), the
-    // current one, and — only where no marker is available — one forward.
-    // One epoch forward stays reachable even on a board that does emit markers:
-    // busy channels lose some, and a lost marker would otherwise cost a whole
-    // `range` off every later event. Nothing is given away by allowing it — a
-    // straggler is always nearer the epoch it came from than the next one, so
-    // only a genuine wrap ever selects `epoch + 1`.
+    // current one and one forward. A straggler is always nearer the epoch it
+    // came from than the next one, so only a genuine wrap selects `epoch + 1`.
     const uint64_t highest = state.epoch + 1;
     const uint64_t lowest  = ( state.epoch > 0 ) ? state.epoch - 1 : 0;
 
@@ -828,9 +857,9 @@ uint64_t RUReader::BuildTimeStamp( uint32_t board, uint32_t channel, uint64_t ra
     }
 
     if( bestEpoch > state.epoch ){
-      // A wrap nobody announced: either the board has no marker at all (PSD),
-      // or it does and this one did not survive the readout.
+      // A wrap nobody announced (or whose marker follows this event).
       state.epoch = bestEpoch;
+      state.epochInferred = true;
       ++state.softwareWraps;
       ++fStats.timeStampWraps;
 
@@ -839,9 +868,9 @@ uint64_t RUReader::BuildTimeStamp( uint32_t board, uint32_t channel, uint64_t ra
         std::ostringstream msg;
         msg << "*** Time stamp reset on board " << board << " channel " << channel
             << " (" << width << " bit counter, reset #" << state.epoch
-            << ", inferred — "
-            << ( state.trustMarkers ? "the board's roll-over for it is missing"
-                                    : "this board reports no roll-over" ) << "). "
+            << ", inferred: "
+            << ( hasExtended ? "the extended time stamp ran out"
+                             : "this board reports no roll-over" ) << "). "
             << "The missing " << width << " bits are added back.";
         if( fWrapMessages == kMaxWrapMessages )
           msg << "\n*** Further resets are only counted, see the final statistics.";
@@ -951,9 +980,11 @@ void RUReader::UnpackPHA( const uint32_t* buffer, uint32_t board, std::bitset<8>
       // Only the board's own fake event marks a roll-over. ROLL_OVER on its own
       // rides along on ordinary events that merely follow one, and TT_RESET
       // marks an external reset from S-IN, which the fake event also carries.
+      // A reset before anything else on the channel is the start of the run.
+      const bool started  = fChannels[board][channel].seen;
       const bool rollOverMarker =
           ( extras & kPhaRollOverMarker ) == kPhaRollOverMarker ||
-          ( extras & ( kPhaFakeBit | kPhaTTResetBit ) ) == ( kPhaFakeBit | kPhaTTResetBit );
+          ( started && ( extras & ( kPhaFakeBit | kPhaTTResetBit ) ) == ( kPhaFakeBit | kPhaTTResetBit ) );
       if( dead ) ++fStats.deadTimeEvents;
 
       uint32_t extras2      = 0;

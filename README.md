@@ -145,6 +145,11 @@ The time stamp written to the tree is a full 64 bit number:
 * the time tag of the event is combined with the extended time stamp of the
   extra word (and with the roll-over flag when no extended time stamp is
   available);
+* the roll-over events of the board (0x1n80 bit 26) are counted only when there
+  is no extended time stamp, which has counted those roll-overs already.
+  Versions before 1.2 counted them twice: files of x725/x730 DPP-PHA boards
+  with both switched on have times that jump by 2^47 ticks (6.5 days on a V1725)
+  at every roll-over, and have to be converted again;
 * every reset of that counter is detected, reported while parsing and counted in
   the final statistics, and the missing high bits are added back, so that the
   time stamp keeps growing for the whole run;

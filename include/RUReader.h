@@ -97,6 +97,7 @@ private:
     uint64_t epoch           = 0;   // times the raw counter has wrapped
     uint64_t rollOverMarkers = 0;   // fake roll-over events the board emitted
     bool     trustMarkers    = false; // this channel does emit them
+    bool     epochInferred   = false; // the current epoch began without its marker
     uint64_t softwareWraps   = 0;   // wraps inferred, where no marker exists
     uint64_t events          = 0;
     uint64_t lastStamp       = 0;   // last time stamp written to the tree
@@ -123,6 +124,8 @@ private:
   void UnpackPSD( const uint32_t* buffer, uint32_t board, std::bitset<8> channelMask,
                   uint32_t offset, uint32_t aggLength );
   void UnpackWave( const uint32_t* buffer, const DataLayout& layout, uint32_t pos, uint32_t board );
+
+  uint64_t PlaceWithMarkers( ChannelState& state, uint64_t raw, uint64_t range, bool marker );
 
   // Rebuilds the full 64 bit time stamp and converts it to the requested unit.
   // extendedBits is 0 when the board does not send an extended time stamp.
