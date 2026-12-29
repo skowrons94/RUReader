@@ -1,0 +1,30 @@
+name: release
+
+# Publishes the newest version of CHANGELOG.md as a GitHub release, once its
+# tag exists: on the push of the tag, or of the changelog to main.
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths: [CHANGELOG.md, .github/workflows/release.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sed -n 's/^## \(v[0-9.]*\)$/\1/p' CHANGELOG.md | head -1)
+          git rev-parse -q --verify "refs/tags/$tag" || { echo "No tag $tag yet."; exit 0; }
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is published."; exit 0; fi
+          awk -v t="## $tag" '$0 == t {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "$tag" --verify-tag --title "RUReader $tag" --notes-file notes.md
