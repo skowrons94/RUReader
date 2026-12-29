@@ -15,3 +15,15 @@ Time stamps: each roll-over is now counted once.
 
 Checked on original V1725, V1730 and V1724 data. New test:
 `tests/check_rollover.py`.
+
+## v1.1
+
+- The charge over the whole run, the run record and the settings files are
+  stored in the ROOT file; gaps over 10 s without a current reading are left
+  out of the charge.
+- The ROOT file survives a crash of the conversion.
+- Trace samples are no longer read as time stamp or energy.
+
+## v1.0
+
+First tagged release.
